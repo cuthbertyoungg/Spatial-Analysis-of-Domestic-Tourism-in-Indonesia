@@ -1,0 +1,368 @@
+---
+title: "Untitled"
+author: "164231039_Reihan"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+# Panggil library
+library(spdep)
+library(sp)
+library(sf)
+library(ggplot2)
+data <- read.csv("C:/Users/pc/Downloads/data_Lengkap.csv")
+
+```
+
+```{r}
+# Uji Moran’s I untuk variabel X2023
+moran_result <- moran.test(data$X2023, listw)
+print(moran_result)
+
+```
+```{r}
+bptest(model_lm <- lm(X2023 ~ Makro + Kecil + Datang + Berangkat, data = data))
+```
+
+```{r}
+### 0. PAKET ───────────────────────────────────────────────────────────────
+library(MASS)        # glm.nb
+library(geosphere)   # distHaversine
+
+### 1. DATA ────────────────────────────────────────────────────────────────
+dat <- read.csv("C:/Users/pc/Downloads/data_Lengkap.csv")
+colnames(dat) <- trimws(colnames(dat))
+dat <- na.omit(dat)
+
+# pastikan numeric
+num_cols <- c("X2023","Makro","Kecil","Datang","Berangkat","Longitude","Latitude")
+dat[num_cols] <- lapply(dat[num_cols], as.numeric)
+
+# variabel baru
+dat$industri   <- dat$Makro     + dat$Kecil
+dat$penumpang  <- dat$Datang    + dat$Berangkat
+
+### 2. KOORDINAT & JARAK ──────────────────────────────────────────────────
+coords   <- as.matrix(dat[, c("Longitude","Latitude")])
+N        <- nrow(coords)
+dist_mat <- distm(coords, fun = distHaversine)
+
+### 3. BOBOT ADAPTIF (bisquare, k = 30) ───────────────────────────────────
+k <- 30
+W <- matrix(0, N, N)
+
+for (i in 1:N) {
+  uniq_d <- sort(unique(dist_mat[i, dist_mat[i, ] > 0]))
+  h_i    <- if (length(uniq_d) < k) tail(uniq_d, 1) else uniq_d[k]
+  for (j in 1:N) {
+    d <- dist_mat[i, j]
+    if (d < h_i && d > 0) W[i, j] <- (1 - (d / h_i)^2)^2
+  }
+}
+
+### 4. LOOP NB LOKAL (fallback Poisson) ───────────────────────────────────
+vars     <- c("Intercept","industri","penumpang")
+betas    <- matrix(NA, N, length(vars))
+z_scores <- matrix(NA, N, length(vars))
+
+for (i in 1:N) {
+  w_i <- W[i, ]
+  idx <- which(w_i > 0)
+  if (length(idx) < 5) { cat("Lokasi", i, "tetangga <5, dilewati\n"); next }
+
+  local_data <- dat[idx, ]
+
+  fit <- try(
+    glm.nb(
+      X2023 ~ industri + penumpang,
+      data    = local_data,
+      weights = w_i[idx],
+      control = glm.control(maxit = 200)
+    ),
+    silent = TRUE
+  )
+
+  if (inherits(fit, "try-error")) {
+    cat("Lokasi", i, ": NB gagal → Poisson\n")
+    fit <- glm(
+      X2023 ~ industri + penumpang,
+      data    = local_data,
+      weights = w_i[idx],
+      family  = poisson()
+    )
+  }
+
+  betas[i, ]    <- c(coef(fit)[1], coef(fit)[-1])
+  se            <- sqrt(diag(vcov(fit)))
+  z_scores[i, ] <- betas[i, ] / se
+  cat("Lokasi", i, "selesai\n")
+}
+
+colnames(betas)    <- vars
+colnames(z_scores) <- paste0("Z_", vars)
+
+### 5. KELUARAN ────────────────────────────────────────────────────────────
+out <- cbind(dat[, c("Longitude","Latitude")], betas, z_scores)
+write.csv(out,
+          "C:/Users/pc/Downloads/GWNBR_manual_coefficients.csv",
+          row.names = FALSE)
+
+cat("\nSelesai.  Koefisien lokal & Z‑score tersimpan di GWNBR_manual_coefficients.csv\n")
+
+```
+
+```{r}
+# 1. BACA DATA
+data <- read.csv("C:/Users/pc/Downloads/GWNBR_manual_coefficients.csv")
+
+# 2. TENTUKAN Z-SCORE YANG DIUJI
+z_var <- "Z_industri"  # Bisa ganti ke "Z_penumpang"
+z_scores <- data[[z_var]]
+
+# 3. JUMLAH OBSERVASI Z-SCORE YANG SIGNIFIKAN (|Z| > 1.96)
+observed_count <- sum(abs(z_scores) > 1.96)
+
+# 4. SIMULASI MONTE CARLO: ACAK Z-SCORE DAN HITUNG YANG SIGNIFIKAN
+set.seed(123)  # Supaya hasil bisa direproduksi
+n_sim <- 999
+sim_counts <- replicate(n_sim, {
+  shuffled <- sample(z_scores)  # acak urutan
+  sum(abs(shuffled) > 1.96)     # hitung berapa yg signifikan
+})
+
+# 5. HITUNG P-VALUE: PROBABILITAS SIMULASI MENGHASILKAN >= DARI OBSERVASI
+p_value <- mean(sim_counts >= observed_count)
+
+# 6. HASIL
+cat("Variabel Z:", z_var, "\n")
+cat("Observed count (|Z| > 1.96):", observed_count, "\n")
+cat("Simulated mean count:", mean(sim_counts), "\n")
+cat("P-value (Monte Carlo):", p_value, "\n")
+
+```
+
+```{r}
+# ── 1. Load paket ───────────────────────────────
+library(readr)
+library(dplyr)
+
+# ── 2. Baca data asli & hasil koefisien ─────────
+data_asli <- read_csv("C:/Users/pc/Downloads/data_Lengkap.csv")
+koef <- read_csv("C:/Users/pc/Downloads/GWNBR_manual_coefficients.csv")
+
+# ── 3. Hitung nilai mu_i dari model lokal ──────
+# Industri = Makro + Kecil, Penumpang = Datang + Berangkat
+mu_hat <- exp(
+  koef$Intercept +
+    koef$industri * (data_asli$Makro + data_asli$Kecil) +
+    koef$penumpang * (data_asli$Datang + data_asli$Berangkat)
+)
+
+# ── 4. Data aktual (Y_i) ────────────────────────
+Y <- data_asli$T2023  # target variabel
+
+# ── 5. Estimasi theta (dispersi) dari NB global ─
+library(MASS)
+fit_nb <- glm.nb(Y ~ I(Makro + Kecil) + I(Datang + Berangkat), data = data_asli)
+theta_hat <- fit_nb$theta
+cat("Theta (dispersi):", theta_hat, "\n")
+
+# ── 6. Hitung deviance GWNBR ───────────────────
+term1 <- Y * log(ifelse(Y == 0, 1, Y / mu_hat))
+term2 <- (Y + theta_hat) * log((Y + theta_hat) / (mu_hat + theta_hat))
+dev_gwnbr <- 2 * sum(term1 - term2)
+
+# ── 7. Chi-square kritikal (simultan) ──────────
+alpha <- 0.05
+df <- length(Y)  # bisa disesuaikan (lihat catatan di bawah)
+chi_crit <- qchisq(1 - alpha, df)
+
+# ── 8. Hasil akhir ─────────────────────────────
+cat("Deviance GWNBR :", dev_gwnbr, "\n")
+cat("Chi‑square(0.05; df =", df, "):", chi_crit, "\n")
+if (dev_gwnbr > chi_crit) {
+  cat("✅ Model GWNBR signifikan secara simultan\n")
+} else {
+  cat("⚠️  Model GWNBR tidak signifikan secara simultan\n")
+}
+
+```
+
+```{r}
+# 1. Baca file koefisien lokal (hasil GWNBR)
+koef <- read.csv("C:/Users/pc/Downloads/GWNBR_manual_coefficients.csv")
+
+# 2. Threshold untuk uji Z (α = 5%)
+z_crit <- 1.96
+
+# 3. Hitung proporsi lokasi signifikan (parsial) untuk setiap variabel
+parsial_sig <- data.frame(
+  Variabel = c("Intercept", "industri", "penumpang"),
+  Proporsi_Signif = c(
+    mean(abs(koef$Z_Intercept) > z_crit, na.rm = TRUE),
+    mean(abs(koef$Z_industri) > z_crit, na.rm = TRUE),
+    mean(abs(koef$Z_penumpang) > z_crit, na.rm = TRUE)
+  )
+)
+
+# 4. Tampilkan hasil
+print(parsial_sig)
+
+```
+
+```{r}
+library(sf)
+library(dplyr)
+library(ggplot2)
+
+# 1. Baca shapefile provinsi
+prov <- st_read("C:/Users/pc/Downloads/gadm41_IDN_shp/gadm41_IDN_1.shp")
+
+# 2. Baca titik hasil GWNBR
+gwnbr <- read.csv("C:/Users/pc/Downloads/GWNBR_manual_coefficients.csv")
+gwnbr_sf <- st_as_sf(gwnbr, coords = c("Longitude", "Latitude"), crs = 4326)
+
+# 3. Join titik ke provinsi
+gwnbr_joined <- st_join(gwnbr_sf, prov)
+
+# 4. Hitung apakah ada titik signifikan di setiap provinsi
+library(sf)
+library(dplyr)
+
+# Langkah ini menghitung summary per provinsi dari titik-titik
+prov_signif_info <- gwnbr_joined %>%
+  mutate(signif_penumpang = abs(Z_penumpang) > 1.96) %>%
+  st_drop_geometry() %>%                     # Buang geometry biar bisa di-join biasa
+  group_by(NAME_1) %>%
+  summarize(signif_any = any(signif_penumpang, na.rm = TRUE))
+
+# Join info ini ke bentuk sf provinsi
+prov_signif <- left_join(prov, prov_signif_info, by = "NAME_1")
+
+# 5. Plot seluruh bentuk provinsi berwarna
+ggplot() +
+  geom_sf(data = prov_signif, aes(fill = signif_any), color = "grey30") +
+  scale_fill_manual(
+    values = c("FALSE" = "red", "TRUE" = "green"),
+    labels = c("Tidak Signifikan", "Signifikan"),
+    name = "Penumpang"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Signifikansi Koefisien GWNBR: Variabel Penumpang",
+    subtitle = "Wilayah provinsi diwarnai jika terdapat titik signifikan"
+  )
+
+```
+
+```{r}
+# 1. Load data koefisien dan data observasi
+koef <- read.csv("C:/Users/pc/Downloads/GWNBR_manual_coefficients.csv")
+dat  <- read.csv("C:/Users/pc/Downloads/data_Lengkap.csv")
+
+# 2. Hitung prediksi μ (mu_hat) untuk setiap lokasi
+dat <- dat %>%
+  mutate(
+    Industri  = Makro + Kecil,
+    Penumpang = Datang + Berangkat
+  )
+
+data_merged <- cbind(dat, koef[, c("Intercept", "industri", "penumpang")])
+
+data_merged <- data_merged %>%
+  mutate(
+    linear_pred = Intercept + Industri * industri + Penumpang * penumpang,
+    mu_hat      = exp(linear_pred)
+  )
+
+# 3. Hitung log-likelihood model GWNBR
+# Anggap theta (dispersi) didapat dari model global, misal:
+theta <- 1.716417
+
+loglik <- with(data_merged, sum(
+  lgamma(2023 + theta) - lgamma(theta) - lgamma(2023 + 1) +
+  theta * log(theta / (theta + mu_hat)) +
+  2023 * log(mu_hat / (theta + mu_hat))
+))
+
+# 4. Hitung jumlah parameter
+# Di sini: 2 parameter (industri dan penumpang), per 34 lokasi = 68
+k <- 34 * 2  # atau sesuaikan
+
+# 5. Hitung AIC
+AIC_gwnbr <- -2 * loglik + 2 * k
+
+cat("AIC GWNBR:", AIC_gwnbr, "\n")
+
+```
+
+```{r}
+library(mgwnbr)
+
+# 1. Baca data
+data_lengkap <- read.csv("C:/Users/pc/Downloads/data_Lengkap.csv")
+
+# 2. Pastikan variabel numeric (boleh distandardisasi)
+data_lengkap$penumpang <- scale(data_lengkap$Penumpang)
+data_lengkap$industri  <- scale(data_lengkap$Industri)
+
+# 3. Jalankan model GWNBR (model = "nb" berarti negative binomial)
+model_gwnbr <- mgwnbr(
+  data      = data_lengkap,
+  formula   = X2023 ~ penumpang + industri,
+  lat       = "Latitude",
+  long      = "Longitude",
+  globalmin = FALSE,
+  method    = "adaptive_bsq",         # pakai cross-validation
+  model     = "nb",            # INI penting: pakai distribusi Negative Binomial
+  mgwr      = FALSE            # FALSE = GWNBR biasa, TRUE = MGWNBR
+)
+
+# 4. Lihat output
+model_gwnbr$general_bandwidth
+model_gwnbr$measures
+
+```
+
+```{r}
+library(car)
+
+# Model regresi global biasa dulu untuk cek VIF
+model_glm <- glm(X2023 ~ Datang + Berangkat + Makro + Kecil, data = data_lengkap, family = "poisson")  # bisa juga "nb"
+vif(model_glm)
+```
+```{r}
+
+library(spdep)
+library(sf)
+
+# Gabungkan data spasial (sf) dan hasil model regresi
+data_sf <- st_as_sf(data_lengkap, coords = c("Longitude", "Latitude"), crs = 4326)
+
+# Buat neighbor list dan spatial weights
+coords <- st_coordinates(data_sf)
+nb <- knn2nb(knearneigh(coords, k = 4))  # atau pakai dnearneigh untuk radius
+lw <- nb2listw(nb, style = "W")
+
+# Hitung residual dari model
+model_nb <- MASS::glm.nb(X2023 ~ Datang + Berangkat + Makro + Kecil, data = data_lengkap)
+residuals_nb <- residuals(model_nb)
+
+# Moran's I
+moran.test(residuals_nb, lw)
+
+```
+
+```{r}
+mean_y <- mean(data_lengkap$X2023)
+var_y  <- var(data_lengkap$X2023)
+mean_y
+var_y
+
+```
+

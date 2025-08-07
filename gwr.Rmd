@@ -1,0 +1,159 @@
+---
+title: "spasial"
+author: "Ario Rizky Muhammad (164231080)"
+date: "2025-06-21"
+output: html_document
+---
+
+```{r}
+library(readxl)
+library(sf)
+library(GWmodel)
+library(tmap)
+library(tidyverse)
+```
+
+```{r}
+path_ke_excel <- "/Users/ioo/Downloads/data_Lengkap.xlsx" 
+data_statistik <- read_excel(path_ke_excel, sheet = 1)
+```
+
+```{r}
+data_clean <- data_statistik %>%
+  select(Provinsi, `2023`, `Makro`, `Kecil`, `Datang`, `Berangkat`) %>%
+  rename(
+    Penumpang_2023 = `2023`,
+    Pengeluaran_Makro = `Makro`,
+    Pengeluaran_Kecil = `Kecil`,
+    Penumpang_Datang = `Datang`,
+    Penumpang_Berangkat = `Berangkat`
+  )
+```
+
+```{r correlation-matrix}
+# Menghitung korelasi antara berbagai variabel
+correlation_matrix <- cor(data_clean[, -1], use = "complete.obs")  # Mengabaikan kolom Provinsi
+correlation_matrix
+```
+```{r ols-models}
+# Model 1: Pengaruh Pengeluaran Makro
+model_penumpang_makro <- lm(Penumpang_2023 ~ Pengeluaran_Makro, data = data_clean)
+cat("--- Ringkasan Model 1: Penumpang vs Pengeluaran Makro ---\n")
+summary(model_penumpang_makro)
+
+# Model 2: Pengaruh Pengeluaran Kecil
+model_penumpang_kecil <- lm(Penumpang_2023 ~ Pengeluaran_Kecil, data = data_clean)
+cat("\n\n--- Ringkasan Model 2: Penumpang vs Pengeluaran Kecil ---\n")
+summary(model_penumpang_kecil)
+
+# Model 3: Hubungan Penumpang Datang vs Berangkat
+model_penumpang_datang_berangkat <- lm(Penumpang_Datang ~ Penumpang_Berangkat, data = data_clean)
+cat("\n\n--- Ringkasan Model 3: Datang vs Berangkat ---\n")
+summary(model_penumpang_datang_berangkat)
+```
+
+```{r}
+path_ke_peta <- "/Users/ioo/Downloads/peta/gadm41_IDN_1.shp" 
+peta_provinsi <- st_read(path_ke_peta)
+```
+
+```{r fix-names}
+# Investigasi: Lihat daftar nama unik di kedua data
+# Ganti "NAME_1" dengan nama kolom provinsi di data peta Anda jika berbeda.
+print("Nama Provinsi di File Statistik (data Anda):")
+print(sort(unique(data_clean$Provinsi)))
+
+print("---------------------------------------------")
+
+print("Nama Provinsi di File Peta (Shapefile):")
+print(sort(unique(peta_provinsi$NAME_1)))
+```
+
+```{r}
+data_clean_fixed <- data_clean %>%
+  mutate(Provinsi = recode(Provinsi,
+    # Daftar lengkap perbaikan nama dari output Anda
+    "ACEH" = "Aceh",
+    "BALI" = "Bali",
+    "KEP. BANGKA BELITUNG" = "Bangka Belitung",
+    "BANTEN" = "Banten",
+    "BENGKULU" = "Bengkulu",
+    "GORONTALO" = "Gorontalo",
+    "DKI JAKARTA" = "Jakarta Raya",
+    "JAMBI" = "Jambi",
+    "JAWA BARAT" = "Jawa Barat",
+    "JAWA TENGAH" = "Jawa Tengah",
+    "JAWA TIMUR" = "Jawa Timur",
+    "KALIMANTAN BARAT" = "Kalimantan Barat",
+    "KALIMANTAN SELATAN" = "Kalimantan Selatan",
+    "KALIMANTAN TENGAH" = "Kalimantan Tengah",
+    "KALIMANTAN TIMUR" = "Kalimantan Timur",
+    "KALIMANTAN UTARA" = "Kalimantan Utara",
+    "KEP. RIAU" = "Kepulauan Riau",
+    "LAMPUNG" = "Lampung",
+    "MALUKU" = "Maluku",
+    "MALUKU UTARA" = "Maluku Utara",
+    "NUSA TENGGARA BARAT" = "Nusa Tenggara Barat",
+    "NUSA TENGGARA TIMUR" = "Nusa Tenggara Timur",
+    "PAPUA" = "Papua",
+    "PAPUA BARAT" = "Papua Barat",
+    "RIAU" = "Riau",
+    "SULAWESI BARAT" = "Sulawesi Barat",
+    "SULAWESI SELATAN" = "Sulawesi Selatan",
+    "SULAWESI TENGAH" = "Sulawesi Tengah",
+    "SULAWESI TENGGARA" = "Sulawesi Tenggara",
+    "SULAWESI UTARA" = "Sulawesi Utara",
+    "SUMATERA BARAT" = "Sumatera Barat",
+    "SUMATERA SELATAN" = "Sumatera Selatan",
+    "SUMATERA UTARA" = "Sumatera Utara",
+    "DI YOGYAKARTA" = "Yogyakarta"
+  ))
+```
+
+```{r}
+print("Nama Provinsi SETELAH diperbaiki:")
+print(sort(unique(data_clean_fixed$Provinsi)))
+```
+
+```{r}
+data_spasial <- inner_join(peta_provinsi, data_clean_fixed, by = c("NAME_1" = "Provinsi"))
+
+print("Hasil Penggabungan Data:")
+glimpse(data_spasial)
+```
+
+```{r clean-na-final}
+data_spasial_final <- data_spasial %>%
+  drop_na(Penumpang_2023, Pengeluaran_Makro)
+
+cat("Jumlah provinsi yang akan dianalisis:", nrow(data_spasial_final), "\n")
+```
+
+```{r gwr-analysis-manual-bw}
+# Mendefinisikan formula dan mengekstrak koordinat
+formula_gwr <- Penumpang_2023 ~ Pengeluaran_Makro
+koordinat <- st_coordinates(st_centroid(data_spasial_final$geometry))
+
+jumlah_tetangga_manual <- 8
+
+cat("Menjalankan GWR dengan bandwidth manual:", jumlah_tetangga_manual, "tetangga terdekat.\n\n")
+
+# Menjalankan model GWR utama dengan bandwidth manual
+gwr_results <- gwr.basic(
+  formula = formula_gwr,
+  data = data_spasial_final,
+  bw = jumlah_tetangga_manual, # <-- MENGGUNAKAN BANDWIDTH MANUAL
+  kernel = "gaussian",
+  adaptive = TRUE
+)
+
+# Menampilkan hasil akhir
+print(gwr_results)
+```
+
+```{r visualization-final-2, fig.width=10, fig.height=7}
+peta_hasil_gwr <- gwr_results$SDF
+tm_shape(peta_hasil_gwr) +
+  tm_polygons("Pengeluaran_Makro", title = "Koefisien Lokal\nPengeluaran Makro") +
+  tm_layout(main.title = "Variasi Spasial Pengaruh Industri Makro terhadap Penumpang")
+```

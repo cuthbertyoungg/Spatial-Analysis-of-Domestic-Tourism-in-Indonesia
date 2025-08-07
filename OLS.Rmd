@@ -1,0 +1,33 @@
+---
+title: "spasial"
+author: "Exsalia Eka Nevita"
+date: "2025-06-18"
+output: pdf_document
+---
+
+
+```{r}
+library(readxl)
+library(sf)
+library(spdep)
+
+provinsi <- st_read("D:/Semester 4/Analisis Data Spasial/gadm41_IDN_shp/gadm41_IDN_1.shp")
+
+data <- read_excel("D:/Semester 4/Analisis Data Spasial/data_Lengkap.xlsx")
+
+data$Total_Penumpang_Pesawat <- data$Datang + data$Berangkat
+data$Total_Pengeluaran_Industri <- data$Makro + data$Kecil
+
+data$Provinsi <- toupper(trimws(data$Provinsi))
+provinsi$NAME_1 <- toupper(trimws(provinsi$NAME_1))
+
+gabung <- merge(provinsi, data, by.x = "NAME_1", by.y = "Provinsi")
+
+names(gabung)
+
+model_ols <- lm(`2023` ~ Total_Penumpang_Pesawat + Total_Pengeluaran_Industri, data = gabung)
+
+summary(model_ols)
+```
+The Ordinary Least Squares (OLS) model produced a high explanatory power, with an R-squared value of 85.28% and an F-statistic of 78.19 (p < 0.001), indicating that the model is statistically significant and explains a substantial portion of the variance in the dependent variable. Based on the results of this linear regression applied to spatial data from Indonesian regions in 2023, it was found that the variable Total Industrial Expenditure had a statistically significant positive effect on the economic outcome variable for 2023 (presumed to represent regional economic performance), with a positive coefficient of 10.56 and a p-value < 0.001. Meanwhile, the Total Air Passenger variable showed a positive but statistically non-significant effect (p ≈ 0.0642), which may be due to extreme disparities between regions. These findings suggest that industrial activity was the primary driver of regional economic performance in 2023, while the contribution of air mobility requires further investigation. This result aligns with the post-pandemic economic recovery context, in which the industrial sector recovered more rapidly than the transportation and tourism sectors consistent with (Kumar et al. 2021), who found that manufacturing supply chains exhibited a V-shaped recovery, whereas service sectors such as airlines faced longer disruptions and delayed recovery timelines.
+
